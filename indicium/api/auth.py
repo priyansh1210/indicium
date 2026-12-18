@@ -84,6 +84,16 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def is_demo_account(email: str) -> bool:
+    """A sample sign-in of the demo. Its password is on the sign-in page, so every visitor shares
+    it: nobody may change it or lock it."""
+    domain = email.rpartition("@")[2]
+    return domain == "demo.indicium" or domain.endswith(".demo.indicium")
+
+
+SAMPLE_UNCHANGED = "Sample accounts are shared by every visitor, so they stay as they are"
+
+
 # Hashing this for an unknown email makes a wrong email take as long as a wrong password.
 _NO_SUCH_USER = hash_password(secrets.token_hex(8))
 
@@ -177,7 +187,11 @@ def login(credentials: Login, request: Request, response: Response, db: Db) -> P
     # Checked before hashing, so a blocked attacker cannot make the server do the work.
     for who, seconds in (
         ("from your network", ip and _blocked_for(db, "ip", ip, MAX_FAILED_LOGINS_PER_IP)),
-        ("for this email", _blocked_for(db, "email", email, MAX_FAILED_LOGINS)),
+        # A shared sample account is never locked: one visitor's typos would lock out the rest.
+        (
+            "for this email",
+            not is_demo_account(email) and _blocked_for(db, "email", email, MAX_FAILED_LOGINS),
+        ),
     ):
         if seconds:
             raise HTTPException(
@@ -222,7 +236,9 @@ def login(credentials: Login, request: Request, response: Response, db: Db) -> P
         (token_hash(token), user["user_id"], hours),
     )
     db.execute("update app.users set last_login_at = now() where user_id = %s", (user["user_id"],))
-    audit(db, email, "auth.login", "user", user["user_id"], {"ip": ip})
+    # On the demo anyone can be the admin and read the activity log: it keeps no addresses there.
+    detail = None if settings().demo_users else {"ip": ip}
+    audit(db, email, "auth.login", "user", user["user_id"], detail)
     response.set_cookie(
         SESSION_COOKIE,
         token,
@@ -253,4 +269,11 @@ def demo_users(db: Db) -> list[dict]:
     if not settings().demo_users:
         return []
     rows = db.execute("select email, name, role from app.users order by user_id").fetchall()
-    return [r | {"password": DEMO_PASSWORD} for r in rows if r["email"].endswith("demo.indicium")]
+    return [r | {"password": DEMO_PASSWORD} for r in rows if is_demo_account(r["email"])]
+
+
+@router.get("/features")
+def features() -> dict:
+    """What this site can do, for the public pages. Without email, registering and resetting a
+    password cannot finish (both wait for a link), so the pages do not offer them."""
+    return {"email": bool(settings().smtp_url.get_secret_value())}

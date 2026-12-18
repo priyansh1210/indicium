@@ -50,6 +50,19 @@ def add_version(policy: Policy, principal: Manager, db: Db, response: Response) 
     return {"version_id": version_id, "created": created}
 
 
+class _NoAliases(yaml.SafeLoader):
+    """YAML without references (*name): a few nested ones make a file of a few hundred bytes
+    expand to millions of criteria, and checking them holds the API for hours."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            mark = self.peek_event().start_mark
+            raise yaml.composer.ComposerError(
+                None, None, "references (*name) are not allowed", mark
+            )
+        return super().compose_node(parent, index)
+
+
 class PolicyFile(BaseModel):
     yaml: str = Field(min_length=10, max_length=2_000_000)
 
@@ -58,7 +71,7 @@ class PolicyFile(BaseModel):
 def add_version_from_file(body: PolicyFile, principal: Manager, db: Db, response: Response) -> dict:
     """The same as adding a version, from the text of a policy file (data/policies/*.yaml)."""
     try:
-        policy = Policy.model_validate(yaml.safe_load(body.yaml))
+        policy = Policy.model_validate(yaml.load(body.yaml, Loader=_NoAliases))  # noqa: S506
     except yaml.YAMLError as error:
         raise HTTPException(422, f"Not readable as YAML: {error}") from error
     except ValidationError as error:

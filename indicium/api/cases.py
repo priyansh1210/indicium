@@ -37,17 +37,15 @@ def _intake(db: Connection, request: CaseRequest, principal: Principal, response
         raise HTTPException(409, str(error)) from error
     if created:  # queued in the same transaction, so no case is ever left unreviewed
         enqueue(db, case_id, principal.actor)
-    else:
-        _check_owner(db, case_id, principal, status=409)
+    else:  # the submitter's own earlier case: external ids are per submitter
         response.status_code = 200
     status = db.execute("select status from app.cases where case_id = %s", (case_id,)).fetchone()
     return Submitted(case_id=case_id, created=created, status=status["status"])
 
 
-def _check_owner(db: Connection, case_id: int, principal: Principal, status: int) -> None:
+def _check_owner(db: Connection, case_id: int, principal: Principal) -> None:
     """An API key (one submitting system) may act only on the cases it submitted, and a practice
-    only on its own. Anything else answers as if the case did not exist (404) or the id were
-    taken (409): no probing of ids."""
+    only on its own. Anything else answers as if the case did not exist: no probing of ids."""
     if principal.kind != "api_key" and principal.role != "provider":
         return
     owner = db.execute(
@@ -59,9 +57,7 @@ def _check_owner(db: Connection, case_id: int, principal: Principal, status: int
         else owner["created_by"] == principal.actor
     )
     if not mine:
-        if status == 404:
-            raise HTTPException(404, "No such case")
-        raise HTTPException(409, "That external id is already used by another submitter")
+        raise HTTPException(404, "No such case")
 
 
 @router.post("", status_code=201)
@@ -484,7 +480,7 @@ def attach(case_id: int, body: DocumentsIn, principal: Submitter, db: Db) -> dic
     ).fetchone()
     if not case:
         raise HTTPException(404, "No such case")
-    _check_owner(db, case_id, principal, status=404)
+    _check_owner(db, case_id, principal)
     if case["status"] not in ("pended", "awaiting_nurse", "failed"):
         raise HTTPException(409, f"Documents cannot be added while the case is {case['status']}")
     try:

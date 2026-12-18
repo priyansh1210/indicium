@@ -45,8 +45,9 @@ so the proxy is not deployed.
 
    With email (invitations, password resets, decisions): add
    `smtpUrl='smtp+starttls://user:password@host:587' mailFrom='Indicium <you@example.com>'`.
-   Without it, emails are written to the logs. Links in emails use the web app's address,
-   which the template works out itself.
+   Without it, emails are written to the logs, and the pages stop offering what waits for an
+   emailed link: registering a practice and "Forgot your password?". Links in emails use the web
+   app's address, which the template works out itself.
 
 4. Run the migrations, policies and demo data, then open the URL the deployment printed:
 
@@ -54,7 +55,10 @@ so the proxy is not deployed.
    az containerapp job start -g indicium-rg -n indicium-migrate
    ```
 
-5. To stop spending credit, delete the resource group: `az group delete -n indicium-rg`.
+5. Systems with an API key (made under Admin, API keys) submit to the web app's address:
+   `POST https://<url>/api/cases` or `/api/cases/fhir`. Nothing else under `/api` is public.
+
+6. To stop spending credit, delete the resource group: `az group delete -n indicium-rg`.
 
 ## Cost
 
@@ -65,5 +69,7 @@ api lets them scale to zero when idle (the first request is then slower).
 ## Production notes
 
 The template deploys the demo (`demoMode=true`): synthetic cases and demo sign-ins shown on the
-sign-in page. For anything else, deploy with `demoMode=false`, create users with
+sign-in page. Every visitor shares those sign-ins, so nobody can change their password, second
+factor or role, failed sign-ins never lock them, and the activity log keeps no addresses. Running
+the migrate job again also puts them back as they started. For anything else, deploy with `demoMode=false`, create users with
 `python -m indicium.api.users create`, and keep the database on a private network.

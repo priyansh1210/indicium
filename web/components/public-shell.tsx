@@ -49,3 +49,15 @@ export function FormMessage({ error, notice }: { error?: string | null; notice?:
     );
   return null;
 }
+
+/** In place of a form that waits for an emailed link, on a site that does not send email. */
+export function NoEmail({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="max-w-md space-y-6">
+      <p className="text-[15px] leading-relaxed text-ink-2">{children}</p>
+      <Link href="/login" className="btn">
+        Back to sign in
+      </Link>
+    </div>
+  );
+}

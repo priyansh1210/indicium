@@ -13,7 +13,17 @@ import { signIn, type SignInState } from "./actions";
 
 type DemoUser = { email: string; name: string; role: Role; password: string };
 
-export function SignInForm({ next, notice, demoUsers }: { next: string; notice: string | null; demoUsers: DemoUser[] }) {
+export function SignInForm({
+  next,
+  notice,
+  demoUsers,
+  canReset,
+}: {
+  next: string;
+  notice: string | null;
+  demoUsers: DemoUser[];
+  canReset: boolean; // a reset link goes by email
+}) {
   const [state, action, pending] = useActionState<SignInState, FormData>(signIn, { error: null });
   const [chosen, setChosen] = useState<string | null>(null);
   // Controlled, so the email and password survive the form reset after the first step and go
@@ -53,9 +63,11 @@ export function SignInForm({ next, notice, demoUsers }: { next: string; notice: 
             <label htmlFor="password" className="text-sm font-semibold">
               Password
             </label>
-            <Link href="/forgot-password" className="text-[13px] font-semibold text-accent hover:underline">
-              Forgot your password?
-            </Link>
+            {canReset && (
+              <Link href="/forgot-password" className="text-[13px] font-semibold text-accent hover:underline">
+                Forgot your password?
+              </Link>
+            )}
           </div>
           <input
             id="password"

@@ -2,7 +2,8 @@
 
 Staff accounts are invited, never self-registered: an admin names the person and their role, and
 the person chooses their own password from the emailed link. Nobody can lock themselves out: an
-admin cannot deactivate or demote their own account.
+admin cannot deactivate or demote their own account. Nobody can change the demo's sample accounts:
+every visitor shares them.
 """
 
 from typing import Literal
@@ -11,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from indicium.api.account import send_invite, send_reset
-from indicium.api.auth import Manager
+from indicium.api.auth import SAMPLE_UNCHANGED, Manager, is_demo_account
 from indicium.api.users import STAFF_ROLES, create_api_key
 from indicium.db import Db, audit
 
@@ -64,10 +65,13 @@ class UserChange(BaseModel):
 @router.patch("/users/{user_id}")
 def change_user(user_id: int, body: UserChange, principal: Manager, db: Db) -> dict:
     user = db.execute(
-        "select user_id, role, active from app.users where user_id = %s for update", (user_id,)
+        "select user_id, email, role, active from app.users where user_id = %s for update",
+        (user_id,),
     ).fetchone()
     if not user:
         raise HTTPException(404, "No such person")
+    if is_demo_account(user["email"]):
+        raise HTTPException(409, SAMPLE_UNCHANGED)
     if user_id == principal.user_id:
         raise HTTPException(409, "You cannot change your own role or deactivate yourself")
     if user["role"] == "provider" and body.role not in (None, "provider"):
@@ -103,6 +107,8 @@ def new_link(user_id: int, principal: Manager, db: Db) -> dict:
     ).fetchone()
     if not user:
         raise HTTPException(404, "No such active person")
+    if is_demo_account(user["email"]):  # the link would let one visitor set its password
+        raise HTTPException(409, SAMPLE_UNCHANGED)
     send = send_invite if user["invited"] else send_reset
     url = send(db, user, principal.actor)
     kind = "invite" if user["invited"] else "reset"

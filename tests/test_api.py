@@ -21,6 +21,7 @@ PUBLIC = {
     "/auth/login",
     "/auth/logout",
     "/auth/demo-users",
+    "/auth/features",
     "/auth/forgot",
     "/auth/token",
     "/auth/password/set",
@@ -286,9 +287,10 @@ def test_an_api_key_acts_only_on_its_own_cases(api, world):
     body = CASES["cpap-02-mild-with-sleepiness"].request.model_dump(mode="json")
     mine = world["intake"].post("/cases", json=body)
     assert mine.status_code == 201
-    # The other submitter can neither learn the case id nor add to the case.
-    taken = other.post("/cases", json=body)
-    assert taken.status_code == 409 and "case_id" not in taken.text
+    # The same external id from another submitter is that submitter's own request: a new case.
+    theirs = other.post("/cases", json=body)
+    assert theirs.status_code == 201 and theirs.json()["case_id"] != mine.json()["case_id"]
+    # And it cannot add to the first one.
     note = {"documents": [{"doc_id": "extra-note", "text": "More notes."}]}
     assert other.post(f"/cases/{mine.json()['case_id']}/documents", json=note).status_code == 404
 

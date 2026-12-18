@@ -9,18 +9,20 @@ from datetime import timedelta
 from typing import Annotated, Literal
 
 import segno
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from psycopg import Connection
 from pydantic import BaseModel, Field
 
 from indicium.api.auth import (
     MAX_FAILED_LOGINS,
+    SAMPLE_UNCHANGED,
     SESSION_COOKIE,
     Person,
     Principal,
     _blocked_for,
     _record_failed_login,
     hash_password,
+    is_demo_account,
     token_hash,
     verify_password,
 )
@@ -180,6 +182,16 @@ def forgot(body: Forgot, db: Db) -> dict:
     return {"detail": "If that address has an account, a link to reset its password is on its way."}
 
 
+def _not_shared(principal: Person) -> Principal:
+    """Your own account, to change: not a sample account, which every visitor shares."""
+    if is_demo_account(principal.email):
+        raise HTTPException(403, SAMPLE_UNCHANGED)
+    return principal
+
+
+Own = Annotated[Principal, Depends(_not_shared)]
+
+
 def _current_token(request: Request) -> str:
     return token_hash(request.cookies.get(SESSION_COOKIE, ""))
 
@@ -202,7 +214,7 @@ class AccountIn(BaseModel):
 
 
 @router.patch("/account")
-def rename(body: AccountIn, principal: Person, db: Db) -> dict:
+def rename(body: AccountIn, principal: Own, db: Db) -> dict:
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "A name is needed")
@@ -235,7 +247,7 @@ def _check_password(db: Connection, request: Request, principal: Principal, pass
 
 
 @router.post("/password", status_code=204)
-def change_password(body: ChangePassword, principal: Person, request: Request, db: Db) -> None:
+def change_password(body: ChangePassword, principal: Own, request: Request, db: Db) -> None:
     """Change your password. Every other session is signed out; this one stays."""
     _check_password(db, request, principal, body.current_password)
     db.execute(
@@ -250,7 +262,7 @@ def change_password(body: ChangePassword, principal: Person, request: Request, d
 
 
 @router.post("/sessions/revoke-others")
-def revoke_other_sessions(principal: Person, request: Request, db: Db) -> dict:
+def revoke_other_sessions(principal: Own, request: Request, db: Db) -> dict:
     revoked = db.execute(
         "delete from app.sessions where user_id = %s and token_hash <> %s",
         (principal.user_id, _current_token(request)),
@@ -260,7 +272,7 @@ def revoke_other_sessions(principal: Person, request: Request, db: Db) -> dict:
 
 
 @router.post("/mfa/setup")
-def mfa_setup(principal: Person, db: Db) -> dict:
+def mfa_setup(principal: Own, db: Db) -> dict:
     """Start adding an authenticator app: a new secret, shown once, as text and as a QR code."""
     # shortcut: TOTP secrets sit unencrypted in app.users (the database is private and its disk
     # encrypted); wrap them with a key from Key Vault once real staff accounts use this.
@@ -281,7 +293,7 @@ class CodeIn(BaseModel):
 
 
 @router.post("/mfa/enable", status_code=204)
-def mfa_enable(body: CodeIn, principal: Person, db: Db) -> None:
+def mfa_enable(body: CodeIn, principal: Own, db: Db) -> None:
     """Turn the second factor on once the app shows a code that matches the new secret."""
     pending = db.execute(
         "select totp_pending from app.users where user_id = %s for update", (principal.user_id,)
@@ -304,7 +316,7 @@ class PasswordIn(BaseModel):
 
 
 @router.post("/mfa/disable", status_code=204)
-def mfa_disable(body: PasswordIn, principal: Person, request: Request, db: Db) -> None:
+def mfa_disable(body: PasswordIn, principal: Own, request: Request, db: Db) -> None:
     _check_password(db, request, principal, body.password)
     db.execute(
         "update app.users set totp_secret = null, totp_pending = null, totp_last_step = null"

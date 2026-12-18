@@ -137,7 +137,7 @@ export function CaseReview({ detail, me }: { detail: CaseDetail; me: Principal }
         <NotReviewed detail={detail} me={me} />
       )}
 
-      <div className="grid gap-8 min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-8 min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <section aria-labelledby="checklist-heading" className="space-y-4">
           <h2 id="checklist-heading" className="flex flex-wrap items-baseline gap-x-2 font-serif text-[22px] font-semibold">
             Checklist

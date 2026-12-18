@@ -4,6 +4,7 @@ import Link from "next/link";
 
 import { Icon } from "@/components/icons";
 import { Wordmark } from "@/components/wordmark";
+import { emailWorks } from "@/lib/api";
 import { SESSION_COOKIE } from "@/lib/session";
 
 import { GUARANTEES, RESULTS } from "./content";
@@ -18,6 +19,7 @@ const SOURCE = "https://github.com/priyansh1210/indicium";
 
 export default async function Welcome() {
   const signedIn = (await cookies()).has(SESSION_COOKIE);
+  const canRegister = !signedIn && (await emailWorks()); // registering confirms the address by email
   const cta = signedIn ? { href: "/", label: "Open the worklist" } : { href: "/login", label: "Sign in" };
 
   return (
@@ -192,7 +194,7 @@ export default async function Welcome() {
                 <Link href={cta.href} className="btn h-11 border-marker-strong bg-marker-strong px-5 text-[15px] text-ink hover:border-marker hover:bg-marker">
                   {cta.label}
                 </Link>
-                {!signedIn && (
+                {canRegister && (
                   <Link href="/register" className="text-[15px] font-semibold text-paper underline decoration-marker-strong decoration-2 underline-offset-[6px] hover:decoration-paper dark:text-ink dark:hover:decoration-ink">
                     Register a practice
                   </Link>

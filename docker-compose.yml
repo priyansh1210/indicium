@@ -70,6 +70,8 @@ services:
       INDICIUM_DATABASE_URL: postgresql://indicium:indicium@postgres:5432/indicium
       INDICIUM_DEMO_USERS: "true" # offers the sample sign-ins on the sign-in page; demo only
       INDICIUM_PUBLIC_URL: ${INDICIUM_PUBLIC_URL:-http://localhost:8080} # links in emails
+      # Only to tell the public pages that email works (registering and resets need it).
+      INDICIUM_SMTP_URL: ${INDICIUM_SMTP_URL:-smtp://mailpit:1025}
       FORWARDED_ALLOW_IPS: "*"
     depends_on:
       migrate:

@@ -9,8 +9,10 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
 from indicium.api.account import send_verification
+from indicium.api.auth import DEMO_PASSWORD
 from indicium.api.totp import code_at, matching_step
-from indicium.api.users import create_user
+from indicium.api.users import create_user, seed_demo
+from indicium.config import settings
 from indicium.mail import send_pending
 
 ADMIN = ("admin@example.test", "Ada Admin", "admin", "admin-password-1")
@@ -235,6 +237,35 @@ def test_the_outbox_sends_retries_and_keeps_no_links(api):
     assert send_pending(pool, flaky) == 0  # not due yet
 
 
+def test_a_crash_mid_batch_never_resends_what_went_out(api):
+    pool = api.app.state.pool
+    with pool.connection() as conn:
+        conn.execute("update app.outbox set sent_at = now()")
+        conn.execute(
+            "insert into app.outbox (to_email, subject, body) values"
+            " ('c@example.test', 'Three', 'x'), ('d@example.test', 'Four', 'x')"
+        )
+
+    class Crash(BaseException):  # the process dies, or the database goes away mid-batch
+        pass
+
+    def crash_on_second(message):
+        if message["To"] == "d@example.test":
+            raise Crash
+
+    with pytest.raises(Crash):
+        send_pending(pool, crash_on_second)
+    with pool.connection() as conn:
+        sent = conn.execute(
+            "select to_email, sent_at is not null as sent from app.outbox"
+            " where to_email in ('c@example.test', 'd@example.test') order by message_id"
+        ).fetchall()
+    assert [tuple(r.values()) for r in sent] == [
+        ("c@example.test", True),
+        ("d@example.test", False),
+    ]
+
+
 def test_the_activity_log_shows_who_did_what_newest_first(api, admin):
     admin.post("/users", json={"email": "ian@example.test", "name": "Ian", "role": "viewer"})
     page = admin.get("/audit", params={"action": "user.invited", "limit": 1}).json()
@@ -255,6 +286,10 @@ def test_a_policy_file_is_added_as_a_draft(api, admin):
     assert broken.status_code == 422 and "YAML" in broken.json()["detail"]
     invalid = admin.post("/policies/yaml", json={"yaml": "policy_id: x\ntitle: Only a title\n"})
     assert invalid.status_code == 422 and invalid.json()["detail"].startswith("Not a valid policy")
+    # References repeat a part of the file: nested, a few lines become millions of criteria.
+    bomb = "a: &a [x, x]\nb: &b [*a, *a]\ncriteria: [*b, *b]\n"
+    refused = admin.post("/policies/yaml", json={"yaml": bomb})
+    assert refused.status_code == 422 and "references" in refused.json()["detail"]
 
 
 def test_an_unconfirmed_address_signs_in_only_after_its_link(api):
@@ -295,3 +330,63 @@ def test_a_mistyped_mail_server_stops_the_process_at_start(monkeypatch):
         Settings()
     monkeypatch.setenv("INDICIUM_SMTP_URL", "smtp+starttls://user:pw@mail.example.test:587")
     assert Settings().smtp_url.get_secret_value().startswith("smtp+starttls://")
+
+
+@pytest.fixture
+def demo_mode():
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("INDICIUM_DEMO_USERS", "true")
+        settings.cache_clear()
+        yield
+    settings.cache_clear()
+
+
+def test_sample_accounts_are_shared_so_nobody_changes_or_locks_them(api, admin, demo_mode):
+    pool = api.app.state.pool
+    with pool.connection() as conn:
+        conn.row_factory = dict_row
+        seed_demo(conn)
+        nurse_id = conn.execute(
+            "select user_id from app.users where email = 'nurse@demo.indicium'"
+        ).fetchone()["user_id"]
+    nurse = signed_in(api, "nurse@demo.indicium", DEMO_PASSWORD)
+    for method, path, body in [
+        ("patch", "/auth/account", {"name": "Someone else"}),
+        ("post", "/auth/password", {"current_password": DEMO_PASSWORD, "new_password": "x" * 12}),
+        ("post", "/auth/sessions/revoke-others", None),
+        ("post", "/auth/mfa/setup", None),
+    ]:
+        assert nurse.request(method, path, json=body).status_code == 403, path
+    assert admin.patch(f"/users/{nurse_id}", json={"active": False}).status_code == 409
+    assert admin.post(f"/users/{nurse_id}/link").status_code == 409  # its link sets the password
+
+    # One visitor's typos never lock the others out.
+    wrong = {"email": "nurse@demo.indicium", "password": "not-the-password"}
+    for _ in range(6):
+        assert TestClient(api.app).post("/auth/login", json=wrong).status_code == 401
+    signed_in(api, "nurse@demo.indicium", DEMO_PASSWORD)
+    # Anyone may be the demo's admin and read the activity log, so it holds no addresses.
+    login = admin.get("/audit", params={"action": "auth.login", "limit": 1}).json()["events"][0]
+    assert login["detail"] == {}
+
+    # Whatever happened anyway, the next migrate run puts the account back.
+    with pool.connection() as conn:
+        conn.row_factory = dict_row
+        conn.execute(
+            "update app.users set role = 'viewer', active = false, name = 'x',"
+            " totp_secret = 'JBSWY3DPEHPK3PXP' where user_id = %s",
+            (nurse_id,),
+        )
+        seed_demo(conn)
+    back = signed_in(api, "nurse@demo.indicium", DEMO_PASSWORD).get("/auth/me").json()
+    assert (back["role"], back["name"]) == ("nurse", "Avery Nurse")
+
+
+def test_the_public_pages_learn_whether_email_works(api):
+    client = TestClient(api.app)
+    for url, works in [("", False), ("smtp://mail.example.test:25", True)]:
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("INDICIUM_SMTP_URL", url)
+            settings.cache_clear()
+            assert client.get("/auth/features").json() == {"email": works}
+    settings.cache_clear()

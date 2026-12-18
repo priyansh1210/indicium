@@ -3,7 +3,8 @@
 python -m indicium.api.users create EMAIL NAME ROLE      reads the password from INDICIUM_PASSWORD
 python -m indicium.api.users api-key NAME                prints a new key once
 python -m indicium.api.users seed-demo                   one sign-in per role and a sample
-                                                         practice (demo only)
+                                                         practice (demo only); run again, it
+                                                         puts them back as they started
 """
 
 import argparse
@@ -72,6 +73,25 @@ def demo_practice(conn) -> int:
     ).fetchone()["organization_id"]
 
 
+def seed_demo(conn) -> None:
+    """The demo's sample sign-ins, as they started. Their password is public, so this puts back
+    anything a visitor changed (each migrate run calls it): name, role, password, second factor."""
+    practice = demo_practice(conn)
+    for *person, organization_id in [*((*d, None) for d in DEMO), (*DEMO_PROVIDER, practice)]:
+        row = conn.execute(
+            "insert into app.users (email, name, role, password_hash, email_verified_at,"
+            " organization_id) values (%s, %s, %s, %s, now(), %s)"
+            " on conflict (email) do update set name = excluded.name, role = excluded.role,"
+            " password_hash = excluded.password_hash, organization_id = excluded.organization_id,"
+            " active = true, email_verified_at = coalesce(app.users.email_verified_at, now()),"
+            " totp_secret = null, totp_pending = null, totp_last_step = null"
+            " returning user_id, xmax = 0 as created",
+            (*person, hash_password(DEMO_PASSWORD), organization_id),
+        ).fetchone()
+        action = "user.created" if row["created"] else "user.demo_reset"
+        audit(conn, "system:demo", action, "user", row["user_id"], {"role": person[2]})
+
+
 def create_api_key(conn, name: str, actor: str) -> str:
     key = "ik_" + secrets.token_urlsafe(32)
     conn.execute(
@@ -105,10 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             if not settings().demo_users:
                 print("refusing: set INDICIUM_DEMO_USERS=true to seed demo sign-ins")
                 return 1
-            for email, name, role in DEMO:
-                create_user(conn, email, name, role, DEMO_PASSWORD, "system:demo")
-            practice = demo_practice(conn)
-            create_user(conn, *DEMO_PROVIDER, DEMO_PASSWORD, "system:demo", practice)
+            seed_demo(conn)
             print(f"demo sign-ins ready ({len(DEMO)})")
     return 0
 

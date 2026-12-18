@@ -39,6 +39,18 @@ export async function visitorAddress(): Promise<Record<string, string>> {
   return address ? { "X-Forwarded-For": address } : {};
 }
 
+/** Whether this site sends email. Registering and resetting a password wait for an emailed link,
+ *  so without email the pages do not offer them. Unknown (the API is down or slow): offer them,
+ *  and the form reports the outage. The time limit keeps the front page up while the API is not. */
+export async function emailWorks(): Promise<boolean> {
+  try {
+    const response = await fetch(`${API_URL}/auth/features`, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    return response.ok ? Boolean((await response.json()).email) : true;
+  } catch {
+    return true;
+  }
+}
+
 /** POST to a route that needs no session (password links, registration). */
 export async function publicApi<T>(path: string, body: unknown): Promise<T> {
   let response: Response;

@@ -164,7 +164,8 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         {
           name: 'api'
           image: apiImage
-          env: concat(shared, [
+          // The mail settings only tell the public pages whether email works.
+          env: concat(shared, mail, [
             { name: 'FORWARDED_ALLOW_IPS', value: '*' }
             // Links in emails. The web app's address is known before it exists: name + domain.
             { name: 'INDICIUM_PUBLIC_URL', value: 'https://${name}-web.${env.properties.defaultDomain}' }

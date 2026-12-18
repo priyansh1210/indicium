@@ -22,14 +22,19 @@ def create_case(
     """Store a request and its documents. Returns (case_id, created).
 
     Sending the same request again (same external id and content) returns the first case, so a
-    client can safely retry after a timeout.
+    client can safely retry after a timeout. External ids are the submitter's own: another
+    submitter's REQ-1001 is a different request.
     """
     digest = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
+    submitter = f"org:{organization_id}" if organization_id else actor  # as app.cases.submitter
     # Serializes concurrent submissions of the same external id (a client retrying in parallel).
-    conn.execute("select pg_advisory_xact_lock(hashtext('case:' || %s))", (request.external_id,))
+    conn.execute(
+        "select pg_advisory_xact_lock(hashtext('case:' || %s || ':' || %s))",
+        (submitter, request.external_id),
+    )
     existing = conn.execute(
-        "select case_id, request_hash from app.cases where external_id = %s",
-        (request.external_id,),
+        "select case_id, request_hash from app.cases where submitter = %s and external_id = %s",
+        (submitter, request.external_id),
     ).fetchone()
     if existing:
         if existing["request_hash"] != digest:

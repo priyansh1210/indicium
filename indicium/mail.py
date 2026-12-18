@@ -65,46 +65,54 @@ def _log_transport(message: EmailMessage) -> None:
 
 
 def send_pending(pool, transport: Transport, limit: int = 20) -> int:
-    """Send up to `limit` due messages. Returns how many were sent."""
+    """Send up to `limit` due messages. Returns how many were sent.
+
+    Each message is claimed, sent and marked in its own transaction: a commit that fails after
+    the send repeats that one message, never everything sent before it.
+    """
     sent = 0
     with pool.connection() as conn:
-        rows = conn.execute(
-            "select message_id, to_email, subject, body, attempts from app.outbox"
-            " where sent_at is null and available_at <= now()"
-            " order by message_id limit %s for update skip locked",
-            (limit,),
-        ).fetchall()
-        for row in rows:
-            message = EmailMessage()
-            message["From"] = settings().mail_from
-            message["To"] = row["to_email"]
-            message["Subject"] = row["subject"]
-            message.set_content(row["body"])
-            try:
-                transport(message)
-            except Exception as error:
-                attempts = row["attempts"] + 1
-                log.warning("email %s failed (attempt %s): %s", row["message_id"], attempts, error)
+        for _ in range(limit):
+            with conn.transaction():
+                row = conn.execute(
+                    "select message_id, to_email, subject, body, attempts from app.outbox"
+                    " where sent_at is null and available_at <= now()"
+                    " order by message_id limit 1 for update skip locked"
+                ).fetchone()
+                if not row:
+                    break
+                message = EmailMessage()
+                message["From"] = settings().mail_from
+                message["To"] = row["to_email"]
+                message["Subject"] = row["subject"]
+                message.set_content(row["body"])
+                try:
+                    transport(message)
+                except Exception as error:
+                    attempts = row["attempts"] + 1
+                    log.warning(
+                        "email %s failed (attempt %s): %s", row["message_id"], attempts, error
+                    )
+                    conn.execute(
+                        "update app.outbox set attempts = %s, error = %s,"
+                        " available_at = case when %s then 'infinity'"
+                        "   else now() + make_interval(secs => %s) end"
+                        " where message_id = %s",
+                        (
+                            attempts,
+                            str(error)[:1000],
+                            attempts >= MAX_ATTEMPTS,  # given up: kept for an operator to see
+                            min(30 * 2**attempts, 3600),
+                            row["message_id"],
+                        ),
+                    )
+                    continue
                 conn.execute(
-                    "update app.outbox set attempts = %s, error = %s,"
-                    " available_at = case when %s then 'infinity'"
-                    "   else now() + make_interval(secs => %s) end"
+                    "update app.outbox set sent_at = now(), body = '', error = null"
                     " where message_id = %s",
-                    (
-                        attempts,
-                        str(error)[:1000],
-                        attempts >= MAX_ATTEMPTS,  # given up: kept for an operator to see
-                        min(30 * 2**attempts, 3600),
-                        row["message_id"],
-                    ),
+                    (row["message_id"],),
                 )
-                continue
-            conn.execute(
-                "update app.outbox set sent_at = now(), body = '', error = null"
-                " where message_id = %s",
-                (row["message_id"],),
-            )
-            sent += 1
+                sent += 1
     return sent
 
 
