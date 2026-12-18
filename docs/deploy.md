@@ -18,23 +18,35 @@ so the proxy is not deployed.
 
 1. Build the images: GitHub, Actions tab, **images**, Run workflow. This publishes
    `ghcr.io/<owner>/indicium-api` and `indicium-web`. Make both packages public (package
-   settings), or give the Container Apps a registry credential.
-2. Sign in and create a resource group:
+   settings), or give the Container Apps a registry credential. Packages from a public
+   repository are public already.
+2. Sign in and create a resource group in a region your subscription allows (Azure for
+   Students limits them: `az policy assignment list` shows the list). The live demo runs in
+   eastasia.
 
    ```sh
    az login
-   az group create -n indicium-rg -l centralindia
+   az group create -n indicium-rg -l eastasia
    ```
 
-3. Deploy (choose a strong database password):
+3. Deploy (choose a strong database password). Pin both images to the commit the images run
+   built: with `latest`, any later build would reach the site at its next restart, before its
+   migrations have run.
 
    ```sh
+   sha=$(git rev-parse HEAD)
    az deployment group create -g indicium-rg -f infra/azure/main.bicep \
-     -p dbPassword='<strong password>'
+     -p dbPassword='<strong password>' \
+        apiImage=ghcr.io/<owner>/indicium-api:$sha webImage=ghcr.io/<owner>/indicium-web:$sha
    ```
 
    With a model: add `provider=openai openaiBaseUrl=... openaiModel=... openaiApiKey=...`
    (for example Gemini's OpenAI-compatible endpoint).
+
+   With email (invitations, password resets, decisions): add
+   `smtpUrl='smtp+starttls://user:password@host:587' mailFrom='Indicium <you@example.com>'`.
+   Without it, emails are written to the logs. Links in emails use the web app's address,
+   which the template works out itself.
 
 4. Run the migrations, policies and demo data, then open the URL the deployment printed:
 

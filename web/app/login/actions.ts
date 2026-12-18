@@ -1,9 +1,9 @@
 "use server";
 
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { API_URL, detailText } from "@/lib/api";
+import { API_URL, detailText, visitorAddress } from "@/lib/api";
 import { SESSION_COOKIE } from "@/lib/session";
 
 // mfa: the password was right and the account also needs a code from an authenticator app.
@@ -16,17 +16,13 @@ function safeNext(next: FormDataEntryValue | null): string {
 }
 
 export async function signIn(_: SignInState, form: FormData): Promise<SignInState> {
-  const forwarded = (await headers()).get("x-forwarded-for");
   let response: Response;
   try {
     response = await fetch(`${API_URL}/auth/login`, {
       method: "POST",
       cache: "no-store",
-      headers: {
-        "Content-Type": "application/json",
-        // The API limits failed sign-ins per address; pass on the visitor's, as the proxy saw it.
-        ...(forwarded ? { "X-Forwarded-For": forwarded } : {}),
-      },
+      // The API limits failed sign-ins per address.
+      headers: { "Content-Type": "application/json", ...(await visitorAddress()) },
       body: JSON.stringify({
         email: form.get("email"),
         password: form.get("password"),

@@ -40,6 +40,14 @@ jobs:
       - run: pnpm exec tsc --noEmit
       - run: pnpm build
 
+  # The Azure template compiles (az is on the runner image); a broken one would otherwise surface
+  # only during a deploy.
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: az bicep build -f infra/azure/main.bicep --stdout > /dev/null
+
   # The whole stack from a clean start, then the browser tests against it, as people use it.
   stack:
     runs-on: ubuntu-latest

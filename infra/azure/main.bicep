@@ -25,6 +25,13 @@ param openaiModel string = ''
 @secure()
 param openaiApiKey string = ''
 
+@description('Outgoing mail, e.g. smtp+starttls://user:password@smtp.example.com:587. Empty: emails go to the logs.')
+@secure()
+param smtpUrl string = ''
+param mailFrom string = 'Indicium <no-reply@indicium.local>'
+
+// string(true) is 'True'; the migrate job's shell test and the docs expect 'true'.
+var demo = demoMode ? 'true' : 'false'
 var dbUser = 'indicium'
 var dbName = 'indicium'
 var databaseUrl = 'postgresql://${dbUser}:${dbPassword}@${db.properties.fullyQualifiedDomainName}:5432/${dbName}?sslmode=require'
@@ -35,11 +42,17 @@ var shared = [
   { name: 'INDICIUM_OPENAI_BASE_URL', value: openaiBaseUrl }
   { name: 'INDICIUM_OPENAI_MODEL', value: openaiModel }
   { name: 'INDICIUM_OPENAI_API_KEY', secretRef: 'openai-api-key' }
-  { name: 'INDICIUM_DEMO_USERS', value: string(demoMode) }
+  { name: 'INDICIUM_DEMO_USERS', value: demo }
 ]
 var secrets = [
   { name: 'database-url', value: databaseUrl }
   { name: 'openai-api-key', value: empty(openaiApiKey) ? 'none' : openaiApiKey }
+  ...(empty(smtpUrl) ? [] : [{ name: 'smtp-url', value: smtpUrl }])
+]
+// The worker sends the email outbox. A secret cannot be empty, so no URL means no variable.
+var mail = [
+  ...(empty(smtpUrl) ? [] : [{ name: 'INDICIUM_SMTP_URL', secretRef: 'smtp-url' }])
+  { name: 'INDICIUM_MAIL_FROM', value: mailFrom }
 ]
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
@@ -48,10 +61,13 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   properties: { sku: { name: 'PerGB2018' }, retentionInDays: 30 }
 }
 
-resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
+resource env 'Microsoft.App/managedEnvironments@2026-07-01' = {
   name: '${name}-env'
   location: location
   properties: {
+    // Not left to the default: that is now "Express", which cannot run the migrate job.
+    environmentMode: 'WorkloadProfiles'
+    workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
@@ -83,8 +99,10 @@ resource vectorExtension 'Microsoft.DBforPostgreSQL/flexibleServers/configuratio
   properties: { value: 'VECTOR', source: 'user-override' }
 }
 
+// The server takes one change at a time ("ServerIsBusy" otherwise), so these three run in turn.
 resource database 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-01' = {
   parent: db
+  dependsOn: [vectorExtension]
   name: dbName
   properties: { charset: 'UTF8', collation: 'en_US.utf8' }
 }
@@ -92,6 +110,7 @@ resource database 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-0
 // Container Apps reach the database over Azure's network ("Allow Azure services").
 resource azureServices 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
   parent: db
+  dependsOn: [database]
   name: 'allow-azure-services'
   properties: { startIpAddress: '0.0.0.0', endIpAddress: '0.0.0.0' }
 }
@@ -117,9 +136,9 @@ resource migrate 'Microsoft.App/jobs@2024-03-01' = {
           image: apiImage
           command: ['sh', '-c']
           args: [
-            'alembic upgrade head && python -m indicium.policies load data/policies --publish && if [ "$INDICIUM_DEMO_DATA" = "true" ]; then python -m indicium.api.users seed-demo && python -m indicium.cases load data/cases; fi'
+            'alembic upgrade head && python -m indicium.policies load data/policies --publish && if [ "$INDICIUM_DEMO_DATA" = "true" ]; then python -m indicium.api.users seed-demo && python -m indicium.cases load data/cases --sample-practice; fi'
           ]
-          env: concat(shared, [{ name: 'INDICIUM_DEMO_DATA', value: string(demoMode) }])
+          env: concat(shared, [{ name: 'INDICIUM_DEMO_DATA', value: demo }])
           resources: { cpu: json('0.5'), memory: '1Gi' }
         }
       ]
@@ -135,7 +154,9 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
     environmentId: env.id
     configuration: {
       // Internal only: the web app calls it inside the environment. Not reachable from outside.
-      ingress: { external: false, targetPort: 8000, transport: 'http' }
+      // Plain HTTP inside the environment: a redirect to HTTPS would carry the bare app name,
+      // which the environment's certificate does not cover.
+      ingress: { external: false, targetPort: 8000, transport: 'http', allowInsecure: true }
       secrets: secrets
     }
     template: {
@@ -143,7 +164,11 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         {
           name: 'api'
           image: apiImage
-          env: concat(shared, [{ name: 'FORWARDED_ALLOW_IPS', value: '*' }])
+          env: concat(shared, [
+            { name: 'FORWARDED_ALLOW_IPS', value: '*' }
+            // Links in emails. The web app's address is known before it exists: name + domain.
+            { name: 'INDICIUM_PUBLIC_URL', value: 'https://${name}-web.${env.properties.defaultDomain}' }
+          ])
           resources: { cpu: json('0.5'), memory: '1Gi' }
           probes: [
             { type: 'Liveness', httpGet: { path: '/health', port: 8000 } }
@@ -169,7 +194,7 @@ resource worker 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'worker'
           image: apiImage
           command: ['python', '-m', 'indicium.review.worker']
-          env: shared
+          env: concat(shared, mail)
           resources: { cpu: json('1.0'), memory: '2Gi' }
         }
       ]

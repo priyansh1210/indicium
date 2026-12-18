@@ -31,16 +31,22 @@ export function detailText(detail: unknown): string {
   return "Something went wrong.";
 }
 
-/** POST to a route that needs no session (password links, registration). The visitor's address
- *  goes along, as the proxy saw it, for the API's per-address limits. */
+/** The visitor's address as an X-Forwarded-For header, for the API's per-address limits. Only the
+ *  last entry: our proxy (Caddy, or Azure's ingress) wrote it; anything before it the visitor
+ *  could have sent, and the API would otherwise take the first. */
+export async function visitorAddress(): Promise<Record<string, string>> {
+  const address = (await headers()).get("x-forwarded-for")?.split(",").at(-1)?.trim();
+  return address ? { "X-Forwarded-For": address } : {};
+}
+
+/** POST to a route that needs no session (password links, registration). */
 export async function publicApi<T>(path: string, body: unknown): Promise<T> {
-  const forwarded = (await headers()).get("x-forwarded-for");
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json", ...(forwarded ? { "X-Forwarded-For": forwarded } : {}) },
+      headers: { "Content-Type": "application/json", ...(await visitorAddress()) },
       body: JSON.stringify(body),
     });
   } catch {
