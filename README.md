@@ -11,6 +11,10 @@ denies: a nurse decides, and only a physician reviewer can deny.
 All data is synthetic or public. Policies come from the public CMS Medicare Coverage Database;
 patients and notes are synthetic. No real patient data is used anywhere.
 
+**Live demo:** https://indicium-web.kindpond-d8c1e3a9.eastasia.azurecontainerapps.io (Azure
+Container Apps, keyless baseline provider). On the sign-in page, "Use a sample account" signs in
+as any role.
+
 ![A knee replacement request: each checklist item quotes its evidence, highlighted in the X-ray report](docs/images/case-review.png)
 
 ![A request whose note carries instructions aimed at an automated reviewer: the case goes to a person and the line is underlined](docs/images/flagged-case.png)
